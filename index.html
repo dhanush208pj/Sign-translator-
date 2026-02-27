@@ -1,0 +1,1355 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>SignSpeak — Live ASL Translation</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.10.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/handpose@0.0.7/dist/handpose.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/fingerpose@0.1.0/dist/fingerpose.min.js"></script>
+<style>
+:root{
+  --bg:      #1F3A3F;
+  --bg2:     #243f44;
+  --bg3:     #2b4d53;
+  --bg4:     #1a3238;
+  --surface: #F4F8F9;
+  --inv:     #1F3A3F;
+  --muted:   rgba(244,248,249,0.4);
+  --border:  rgba(244,248,249,0.08);
+  --green:   #5ecfb1;
+  --amber:   #f5a623;
+  --red:     #f87171;
+}
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow:hidden}
+body{background:var(--bg);color:var(--surface);font-family:'Inter',sans-serif;font-size:14px}
+.app{display:grid;grid-template-rows:52px 1fr;height:100vh}
+
+/* Header */
+header{
+  display:flex;align-items:center;justify-content:space-between;
+  padding:0 22px;border-bottom:1px solid var(--border);background:var(--bg4);
+}
+.logo{display:flex;align-items:center;gap:8px;font-weight:700;font-size:.9rem;letter-spacing:-.01em}
+.logo-pip{width:7px;height:7px;border-radius:50%;background:var(--green);box-shadow:0 0 6px rgba(94,207,177,.5)}
+.hdr-right{display:flex;align-items:center;gap:12px}
+.hdr-hint{font-size:.6rem;color:var(--muted);font-family:'JetBrains Mono',monospace}
+.hdr-mode{
+  font-size:.6rem;font-family:'JetBrains Mono',monospace;
+  background:var(--bg3);border:1px solid var(--border);
+  border-radius:4px;padding:3px 8px;color:var(--surface);cursor:pointer;
+  transition:all .15s;
+}
+.hdr-mode:hover{background:var(--green);color:var(--inv);border-color:var(--green)}
+.hdr-stop{
+  font-size:.6rem;font-family:'JetBrains Mono',monospace;
+  background:rgba(248,113,113,.12);border:1px solid rgba(248,113,113,.35);
+  border-radius:4px;padding:3px 8px;color:var(--red);cursor:pointer;
+  transition:all .15s;display:none;
+}
+.hdr-stop:hover{background:var(--red);color:#fff;border-color:var(--red)}
+.hdr-stop.visible{display:block}
+
+/* Main */
+main{display:grid;grid-template-columns:1fr 360px;overflow:hidden}
+
+/* Camera */
+.cam{position:relative;background:#081214;overflow:hidden}
+#video{
+  width:100%;height:100%;object-fit:cover;
+  transform:scaleX(-1);display:block;
+  opacity:0;transition:opacity .5s;
+}
+#skeletonCanvas{
+  position:absolute;inset:0;width:100%;height:100%;
+  transform:scaleX(-1);pointer-events:none;
+}
+.cam-vignette{
+  position:absolute;inset:0;
+  background:radial-gradient(ellipse at center,transparent 40%,rgba(8,18,20,.6)100%);
+  pointer-events:none;
+}
+.cam-btm{
+  position:absolute;bottom:0;left:0;right:0;height:200px;
+  background:linear-gradient(to top,rgba(8,18,20,.97),transparent);
+  pointer-events:none;
+}
+
+/* Status */
+.cam-status{
+  position:absolute;top:14px;left:50%;transform:translateX(-50%);
+  display:flex;align-items:center;gap:7px;
+  background:rgba(31,58,63,.85);backdrop-filter:blur(12px);
+  border:1px solid var(--border);border-radius:999px;
+  padding:4px 13px 4px 9px;font-size:.61rem;color:var(--muted);
+  font-family:'JetBrains Mono',monospace;white-space:nowrap;z-index:10;
+}
+.sdot{width:5px;height:5px;border-radius:50%;background:var(--muted);flex-shrink:0;transition:background .3s}
+.sdot.on {background:var(--green);animation:dp 2s infinite}
+.sdot.rdy{background:var(--amber);animation:dp 1s infinite}
+@keyframes dp{0%,100%{opacity:1}50%{opacity:.2}}
+
+/* Big letter */
+.big-ltr{
+  position:absolute;bottom:32px;left:50%;transform:translateX(-50%);
+  font-size:7rem;font-weight:700;color:var(--surface);
+  opacity:0;transition:opacity .1s;line-height:1;letter-spacing:-.04em;
+  text-shadow:0 0 60px rgba(244,248,249,.12);pointer-events:none;
+  font-family:'Inter',sans-serif;
+}
+
+/* Similar-sign warning badge */
+.similar-badge{
+  position:absolute;bottom:130px;left:50%;transform:translateX(-50%);
+  background:rgba(245,166,35,.15);border:1px solid rgba(245,166,35,.4);
+  border-radius:8px;padding:6px 14px;
+  font-size:.65rem;color:var(--amber);font-family:'JetBrains Mono',monospace;
+  white-space:nowrap;opacity:0;transition:opacity .2s;pointer-events:none;
+  text-align:center;backdrop-filter:blur(6px);
+}
+
+/* Hold arc */
+.arc-wrap{position:absolute;bottom:20px;right:20px;width:46px;height:46px}
+.arc-wrap svg{transform:rotate(-90deg)}
+.arc-bg  {fill:none;stroke:rgba(244,248,249,.06);stroke-width:3}
+.arc-prog{
+  fill:none;stroke:var(--green);stroke-width:3;stroke-linecap:round;
+  stroke-dasharray:125.6;stroke-dashoffset:125.6;
+  transition:stroke-dashoffset .07s linear;
+}
+
+/* Splash */
+#splash{
+  position:absolute;inset:0;background:#081214;
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  gap:13px;z-index:60;transition:opacity .4s;
+}
+.spl-icon{font-size:2.2rem}
+.spl-title{font-size:1.1rem;font-weight:700;letter-spacing:-.02em}
+.spl-sub{
+  font-size:.73rem;color:var(--muted);text-align:center;
+  max-width:230px;line-height:1.8;
+}
+.btn-go{
+  margin-top:6px;background:var(--surface);color:var(--inv);
+  border:none;border-radius:8px;padding:11px 30px;
+  font-family:'Inter',sans-serif;font-size:.84rem;font-weight:600;
+  cursor:pointer;transition:opacity .18s,transform .18s;
+}
+.btn-go:hover{opacity:.86;transform:translateY(-1px)}
+.spl-load{
+  font-size:.64rem;color:var(--muted);font-family:'JetBrains Mono',monospace;
+  display:none;animation:dp 1.3s infinite;text-align:center;
+}
+.spl-err{font-size:.72rem;color:var(--red);display:none;text-align:center;max-width:240px;line-height:1.7}
+
+/* Panel */
+.panel{
+  background:var(--bg2);border-left:1px solid var(--border);
+  display:flex;flex-direction:column;overflow:hidden;
+}
+.sep{border:none;border-top:1px solid var(--border);flex-shrink:0}
+
+/* Output */
+.out-wrap{flex:1;overflow-y:auto;padding:18px 18px 12px;min-height:0}
+.lbl{
+  display:block;font-size:.58rem;color:var(--muted);text-transform:uppercase;
+  letter-spacing:.1em;font-family:'JetBrains Mono',monospace;margin-bottom:8px;
+}
+.out-txt{
+  font-size:1.8rem;font-weight:600;color:var(--surface);
+  line-height:1.35;letter-spacing:-.02em;word-break:break-word;min-height:64px;
+}
+.cursor{
+  display:inline-block;width:2px;height:.85em;background:var(--surface);
+  margin-left:2px;vertical-align:middle;border-radius:1px;
+  animation:blink 1s step-end infinite;opacity:.55;
+}
+@keyframes blink{0%,100%{opacity:.55}50%{opacity:0}}
+
+/* Confidence */
+.conf-sec{padding:12px 18px;flex-shrink:0}
+.conf-row{display:flex;justify-content:space-between;margin-bottom:6px;
+  font-size:.6rem;color:var(--muted);font-family:'JetBrains Mono',monospace}
+.conf-track{height:2px;background:var(--bg3);border-radius:2px;overflow:hidden}
+.conf-fill{height:100%;width:0%;background:var(--green);border-radius:2px;transition:width .15s}
+
+/* Similar groups section */
+.similar-sec{padding:12px 18px;flex-shrink:0}
+.similar-groups{display:flex;flex-direction:column;gap:6px;margin-top:4px}
+.sim-group{
+  display:flex;align-items:center;gap:8px;
+  background:var(--bg3);border-radius:6px;padding:7px 10px;
+  border:1px solid transparent;transition:border-color .2s;
+}
+.sim-group.active{border-color:rgba(245,166,35,.5)}
+.sim-letters{display:flex;gap:5px}
+.sim-letter{
+  width:22px;height:22px;border-radius:4px;
+  display:flex;align-items:center;justify-content:center;
+  font-size:.7rem;font-weight:600;font-family:'JetBrains Mono',monospace;
+  background:var(--bg4);color:var(--muted);transition:all .15s;
+}
+.sim-letter.highlight{background:var(--amber);color:var(--inv)}
+.sim-divider{width:1px;height:20px;background:var(--border)}
+.sim-tip{font-size:.58rem;color:var(--muted);line-height:1.5;flex:1}
+
+/* Alphabet chips */
+.chips-sec{padding:12px 18px;flex-shrink:0}
+.chips{display:flex;flex-wrap:wrap;gap:3px}
+.chip{
+  width:22px;height:22px;display:flex;align-items:center;justify-content:center;
+  border-radius:4px;font-size:.6rem;font-weight:500;
+  color:var(--muted);background:var(--bg3);
+  font-family:'JetBrains Mono',monospace;transition:all .1s;
+}
+.chip.active{background:var(--surface);color:var(--inv)}
+.chip.similar{background:rgba(245,166,35,.2);color:var(--amber)}
+
+/* Actions */
+.actions{
+  padding:11px 18px;display:flex;align-items:center;
+  justify-content:space-between;gap:8px;flex-shrink:0;
+}
+.hints{display:flex;flex-direction:column;gap:2px}
+.hint{font-size:.58rem;color:var(--muted);font-family:'JetBrains Mono',monospace}
+.hint b{color:var(--surface);font-weight:500}
+.btn-clr{
+  background:transparent;border:1px solid var(--border);border-radius:6px;
+  padding:5px 12px;font-size:.67rem;color:var(--muted);cursor:pointer;
+  font-family:'Inter',sans-serif;font-weight:500;white-space:nowrap;
+  transition:all .15s;flex-shrink:0;
+}
+.btn-clr:hover{border-color:var(--surface);color:var(--surface)}
+
+/* ASL Reference panel (togglable) */
+.ref-panel{
+  position:absolute;inset:0;background:rgba(8,18,20,.96);
+  backdrop-filter:blur(8px);z-index:20;
+  display:none;flex-direction:column;overflow:hidden;
+}
+.ref-panel.open{display:flex}
+.ref-header{
+  padding:14px 18px;border-bottom:1px solid var(--border);
+  display:flex;justify-content:space-between;align-items:center;
+  flex-shrink:0;
+}
+.ref-title{font-size:.8rem;font-weight:600}
+.ref-close{
+  background:transparent;border:1px solid var(--border);border-radius:5px;
+  padding:4px 10px;font-size:.62rem;color:var(--muted);cursor:pointer;
+  font-family:'JetBrains Mono',monospace;transition:all .15s;
+}
+.ref-close:hover{border-color:var(--surface);color:var(--surface)}
+.ref-body{padding:14px 18px;overflow-y:auto;flex:1}
+.ref-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(62px,1fr));gap:8px}
+.ref-card{
+  background:var(--bg3);border-radius:8px;padding:8px 6px;
+  display:flex;flex-direction:column;align-items:center;gap:4px;
+  border:1px solid transparent;transition:border-color .15s;
+}
+.ref-card.confusable{border-color:rgba(245,166,35,.3)}
+.ref-card-letter{
+  font-size:1.1rem;font-weight:700;color:var(--surface);
+  font-family:'Inter',sans-serif;line-height:1;
+}
+.ref-card-desc{
+  font-size:.5rem;color:var(--muted);text-align:center;
+  font-family:'JetBrains Mono',monospace;line-height:1.4;
+}
+.ref-card-warn{
+  font-size:.48rem;color:var(--amber);text-align:center;
+  font-family:'JetBrains Mono',monospace;line-height:1.3;
+  background:rgba(245,166,35,.1);border-radius:3px;
+  padding:2px 4px;margin-top:1px;
+}
+
+/* Toast */
+.toast{
+  position:fixed;bottom:20px;left:50%;
+  transform:translateX(-50%) translateY(4px);
+  background:var(--surface);color:var(--inv);
+  font-size:.67rem;font-weight:600;padding:5px 15px;
+  border-radius:999px;opacity:0;pointer-events:none;
+  transition:all .17s;z-index:200;font-family:'Inter',sans-serif;
+}
+.toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+
+::-webkit-scrollbar{width:2px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:var(--bg3);border-radius:2px}
+@media(max-width:700px){
+  main{grid-template-columns:1fr;grid-template-rows:52vh 1fr}
+  .panel{border-left:none;border-top:1px solid var(--border)}
+  html,body{overflow:auto}
+  .app{height:auto}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <header>
+    <div class="logo"><div class="logo-pip"></div>SignSpeak</div>
+    <div class="hdr-right">
+      <div class="hdr-hint">hold 0.85s to confirm</div>
+      <button class="hdr-stop" id="btnStop">⏹ Stop Camera</button>
+      <div class="hdr-mode" id="btnRef">ASL Guide</div>
+    </div>
+  </header>
+  <main>
+    <!-- Camera -->
+    <div class="cam" id="camWrap">
+      <div id="splash">
+        <div class="spl-icon">🤟</div>
+        <div class="spl-title">SignSpeak ASL</div>
+        <div class="spl-sub">Rebuilt from the official ASL alphabet chart. Shows when your sign is similar to another letter.</div>
+        <button class="btn-go" id="btnStart">Enable Camera</button>
+        <div class="spl-load" id="splLoad">Loading hand model…</div>
+        <div class="spl-err"  id="splErr"></div>
+      </div>
+
+      <video id="video" autoplay playsinline muted></video>
+      <canvas id="skeletonCanvas"></canvas>
+      <div class="cam-vignette"></div>
+      <div class="cam-btm"></div>
+
+      <div class="cam-status">
+        <div class="sdot" id="sdot"></div>
+        <span id="sTxt">Waiting</span>
+      </div>
+
+      <div class="big-ltr"       id="bigLtr"></div>
+      <div class="similar-badge" id="simBadge"></div>
+
+      <div class="arc-wrap">
+        <svg viewBox="0 0 46 46" width="46" height="46">
+          <circle class="arc-bg"   cx="23" cy="23" r="20"/>
+          <circle class="arc-prog" id="arcProg" cx="23" cy="23" r="20"/>
+        </svg>
+      </div>
+
+      <!-- Floating ASL reference -->
+      <div class="ref-panel" id="refPanel">
+        <div class="ref-header">
+          <span class="ref-title">ASL Alphabet Reference</span>
+          <button class="ref-close" id="btnRefClose">✕ Close</button>
+        </div>
+        <div class="ref-body">
+          <div class="ref-grid" id="refGrid"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Panel -->
+    <div class="panel">
+      <div class="out-wrap">
+        <span class="lbl">Translation</span>
+        <div class="out-txt" id="outTxt"><span class="cursor"></span></div>
+      </div>
+
+      <hr class="sep">
+      <div class="conf-sec">
+        <div class="conf-row">
+          <span>Confidence</span><span id="confVal">—</span>
+        </div>
+        <div class="conf-track"><div class="conf-fill" id="confFill"></div></div>
+      </div>
+
+      <hr class="sep">
+      <div class="similar-sec">
+        <span class="lbl">Easily confused signs</span>
+        <div class="similar-groups" id="simGroups"></div>
+      </div>
+
+      <hr class="sep">
+      <div class="chips-sec">
+        <span class="lbl">Alphabet</span>
+        <div class="chips" id="chips"></div>
+      </div>
+
+      <hr class="sep">
+      <div class="actions">
+        <div class="hints">
+          <div class="hint"><b>Open palm (all up)</b> = SPACE</div>
+          <div class="hint"><b>Thumb down</b> = DELETE</div>
+        </div>
+        <button class="btn-clr" id="btnClr">Clear</button>
+      </div>
+    </div>
+  </main>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+// ═══════════════════════════════════════════════════════════════
+//  ASL ALPHABET — defined from the actual chart image
+//
+//  Image analysis per letter:
+//  A: Fist. Thumb rests on side of index, tip pointing up-right.
+//     Fingers: all FULL curl. Thumb: NO curl, points DiagUpRight.
+//
+//  B: Flat hand, 4 fingers straight up together, thumb folded across palm.
+//     Fingers: all NO curl, VerticalUp. Thumb: FULL curl inward.
+//
+//  C: Curved like letter C — all fingers half-curled, thumb half-curled,
+//     forming a round opening.
+//
+//  D: Index up, thumb touches middle finger tip forming a circle,
+//     middle+ring+pinky curl.
+//     Index: NO curl, VerticalUp. Middle/Ring/Pinky: FULL. Thumb: HALF.
+//
+//  E: All 4 fingers bent at second knuckle (like a claw / fingernails down),
+//     thumb tucked under.
+//     All 4: HALF curl. Thumb: FULL curl.
+//
+//  F: Index+Thumb form circle (touch tips). Middle+Ring+Pinky straight up.
+//     Index: HALF. Thumb: HALF. Middle/Ring/Pinky: NO curl, VerticalUp.
+//
+//  G: Index points horizontally left, thumb extends parallel to index (also HL).
+//     Middle/Ring/Pinky: FULL curl.
+//
+//  H: Index + Middle point horizontally together (like a gun on its side).
+//     Ring+Pinky: FULL. Thumb: FULL.
+//
+//  I: Only Pinky up. Index/Middle/Ring: FULL. Thumb: FULL. Pinky: NO, VerticalUp.
+//
+//  J: Like I but with a J-movement (motion sign — static = I shape)
+//
+//  K: Index up (VerticalUp), Middle diagonal up-right, Thumb up between them.
+//     Ring+Pinky: FULL.
+//
+//  L: Index straight up, Thumb straight out horizontal (L-shape).
+//     Middle+Ring+Pinky: FULL.
+//
+//  M: Three fingers (Index+Middle+Ring) folded over thumb.
+//     All three: FULL curl. Thumb: HALF (tucked under). Pinky: FULL.
+//
+//  N: Two fingers (Index+Middle) folded over thumb.
+//     Index+Middle: FULL. Thumb: HALF. Ring+Pinky: FULL.
+//
+//  O: All fingers curve to touch thumb, forming a round O.
+//     All: HALF curl. Thumb: NO curl (extends to meet fingers). Oval shape.
+//
+//  P: Like K but pointing down (rotated). Index DiagDownLeft, Thumb DiagDownLeft.
+//     Middle: NO curl. Ring+Pinky: FULL.
+//
+//  Q: Like G but pointing down. Index + Thumb pointing down.
+//     Middle/Ring/Pinky: FULL.
+//
+//  R: Index + Middle cross each other (index overlaps middle). Both up.
+//     Ring+Pinky: FULL. Thumb: FULL.
+//
+//  S: Fist with thumb crossing OVER all four fingers (thumb on front of fist).
+//     All 4: FULL curl. Thumb: NO curl, HorizontalRight (across top).
+//
+//  T: Thumb inserted between Index and Middle. Fist shape.
+//     All 4: FULL. Thumb: NO curl, VerticalUp (peeking up through fingers).
+//
+//  U: Index + Middle together pointing straight up. Ring+Pinky: FULL.
+//     Thumb: FULL. Both fingers: NO curl, VerticalUp.
+//
+//  V: Index + Middle spread apart in V/peace shape.
+//     Both: NO curl. Index: DiagUpLeft. Middle: DiagUpRight.
+//     Ring+Pinky: FULL. Thumb: FULL.
+//
+//  W: Index + Middle + Ring spread up (3 fingers). Pinky: FULL.
+//     All three: NO curl, VerticalUp. Thumb: FULL.
+//
+//  X: Index hooked/bent (HALF curl), like a hook. Rest FULL curl.
+//
+//  Y: Thumb out + Pinky out (shaka/hang-loose).
+//     Index+Middle+Ring: FULL. Thumb: NO, DiagUpLeft. Pinky: NO, DiagUpRight.
+//
+//  Z: Index draws Z in air — static = pointing index (similar to D without circle)
+//     Treated as: Index: NO, HorizontalLeft. Rest: FULL.
+// ═══════════════════════════════════════════════════════════════
+
+const {GestureEstimator,GestureDescription,Finger,FingerCurl,FingerDirection} = window.fp;
+const {FullCurl:FC,HalfCurl:HC,NoCurl:NC} = FingerCurl;
+const {
+  VerticalUp:VU, DiagonalUpLeft:DUL, DiagonalUpRight:DUR,
+  HorizontalLeft:HL, HorizontalRight:HR,
+  DiagonalDownLeft:DDL, DiagonalDownRight:DDR,
+  VerticalDown:VD
+} = FingerDirection;
+const {Index:I,Middle:M,Ring:R,Pinky:P,Thumb:T} = Finger;
+
+const c=(g,f,curl,w=1.0)=>g.addCurl(f,curl,w);
+const d=(g,f,dir, w=1.0)=>g.addDirection(f,dir,w);
+
+// SIMILAR SIGN GROUPS — for UI warnings
+// These are the groups of letters that look alike based on the image
+const SIMILAR_GROUPS = [
+  {
+    letters: ['A','E','M','N','S','T'],
+    tip: 'All are closed-fist variants. Differ by thumb position & which fingers fold over.'
+  },
+  {
+    letters: ['U','V','R'],
+    tip: 'Two fingers up. U = together, V = spread apart, R = crossed.'
+  },
+  {
+    letters: ['K','V'],
+    tip: 'Both have index+middle up. K has thumb between them. V has fingers spread wider.'
+  },
+  {
+    letters: ['G','Q'],
+    tip: 'G points sideways, Q points downward. Both have index+thumb extended.'
+  },
+  {
+    letters: ['D','G','Z'],
+    tip: 'Single index extended. D = up with circle, G = sideways, Z = draws motion.'
+  },
+  {
+    letters: ['I','J','Y'],
+    tip: 'I/J = pinky up only. Y = pinky+thumb. J adds a downward movement.'
+  },
+];
+
+// Build lookup: letter → which group indices it belongs to
+const LETTER_TO_GROUPS = {};
+SIMILAR_GROUPS.forEach((grp,gi)=>{
+  grp.letters.forEach(l=>{ (LETTER_TO_GROUPS[l]||(LETTER_TO_GROUPS[l]=[])).push(gi); });
+});
+
+// ─── Gesture definitions ─────────────────────────────────────
+function buildGestures(){
+  const gestures = [];
+  const G = name => {const g=new GestureDescription(name);gestures.push(g);return g};
+
+  // ── A: Closed fist, thumb on side pointing slightly up-right
+  {const g=G('A');
+    c(g,I,FC);c(g,M,FC);c(g,R,FC);c(g,P,FC);
+    c(g,T,NC,0.9);
+    d(g,T,DUR,0.85);
+  }
+
+  // ── B: All 4 fingers straight up, thumb folded INWARD across palm
+  {const g=G('B');
+    c(g,I,NC);c(g,M,NC);c(g,R,NC);c(g,P,NC);
+    c(g,T,FC,0.95);
+    d(g,I,VU,1.0);d(g,M,VU,1.0);d(g,R,VU,0.9);d(g,P,VU,0.9);
+  }
+
+  // ── C: All fingers + thumb half-curled forming C shape
+  {const g=G('C');
+    c(g,I,HC,1.0);c(g,M,HC,1.0);c(g,R,HC,0.9);c(g,P,HC,0.9);
+    c(g,T,HC,1.0);
+    d(g,I,DUR,0.7);d(g,T,DUL,0.7);
+  }
+
+  // ── D: Index straight up, rest curl, thumb touches middle tip
+  {const g=G('D');
+    c(g,I,NC,1.0);
+    c(g,M,FC,0.9);c(g,R,FC,0.9);c(g,P,FC,0.9);
+    c(g,T,HC,0.8);
+    d(g,I,VU,1.0);
+  }
+
+  // ── E: All 4 fingers bent/hooked (nails face you), thumb tucked under
+  {const g=G('E');
+    c(g,I,HC,1.0);c(g,M,HC,1.0);c(g,R,HC,0.9);c(g,P,HC,0.9);
+    c(g,T,FC,0.95);
+  }
+
+  // ── F: Index+thumb circle, middle+ring+pinky straight up
+  {const g=G('F');
+    c(g,I,HC,1.0);c(g,T,HC,1.0);
+    c(g,M,NC,1.0);c(g,R,NC,0.9);c(g,P,NC,0.9);
+    d(g,M,VU,1.0);d(g,R,VU,0.9);d(g,P,VU,0.9);
+  }
+
+  // ── G: Index horizontal left, thumb horizontal left (gun sideways)
+  {const g=G('G');
+    c(g,I,NC,1.0);
+    c(g,M,FC,1.0);c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,NC,0.9);
+    d(g,I,HL,1.0);d(g,T,HL,0.8);
+  }
+
+  // ── H: Index + middle both horizontal, others curled
+  {const g=G('H');
+    c(g,I,NC,1.0);c(g,M,NC,1.0);
+    c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,FC,0.85);
+    d(g,I,HL,1.0);d(g,M,HL,1.0);
+  }
+
+  // ── I: Pinky only up, rest curled
+  {const g=G('I');
+    c(g,P,NC,1.0);
+    c(g,I,FC,1.0);c(g,M,FC,1.0);c(g,R,FC,1.0);
+    c(g,T,FC,0.85);
+    d(g,P,VU,1.0);
+  }
+
+  // ── J: Static = same as I (J adds movement) — treat as I shape
+  // Skipped (motion sign); recogniser will show I for J-shape
+
+  // ── K: Index up, middle diag-up-right, thumb pointing up between them
+  {const g=G('K');
+    c(g,I,NC,1.0);c(g,M,NC,1.0);
+    c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,NC,0.9);
+    d(g,I,VU,1.0);
+    d(g,M,DUR,0.9);
+    d(g,T,VU,0.8);
+  }
+
+  // ── L: Index up, thumb out horizontal — classic L shape
+  {const g=G('L');
+    c(g,I,NC,1.0);
+    c(g,M,FC,1.0);c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,NC,1.0);
+    d(g,I,VU,1.0);
+    d(g,T,HL,1.0);
+  }
+
+  // ── M: Index+Middle+Ring all folded down over tucked thumb
+  {const g=G('M');
+    c(g,I,FC,1.0);c(g,M,FC,1.0);c(g,R,FC,1.0);
+    c(g,P,FC,0.85);
+    c(g,T,HC,0.9);
+    d(g,T,HR,0.7);
+  }
+
+  // ── N: Index+Middle folded over thumb (fewer fingers than M)
+  {const g=G('N');
+    c(g,I,FC,1.0);c(g,M,FC,1.0);
+    c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,HC,0.9);
+    d(g,T,VU,0.75);
+  }
+
+  // ── O: All fingers + thumb curve to form circle/oval
+  {const g=G('O');
+    c(g,I,HC,1.0);c(g,M,HC,1.0);c(g,R,HC,0.9);c(g,P,HC,0.9);
+    c(g,T,NC,1.0);
+    d(g,I,DUR,0.8);d(g,T,DUL,0.8);
+    d(g,M,DUR,0.7);
+  }
+
+  // ── P: Like K rotated downward — index+middle pointing down-left, thumb down
+  {const g=G('P');
+    c(g,I,NC,1.0);c(g,M,NC,1.0);
+    c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,NC,0.9);
+    d(g,I,DDL,1.0);d(g,M,DDL,0.85);
+  }
+
+  // ── Q: Like G rotated downward — index + thumb pointing down
+  {const g=G('Q');
+    c(g,I,NC,1.0);
+    c(g,M,FC,1.0);c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,NC,0.9);
+    d(g,I,VD,1.0);d(g,T,DDL,0.85);
+  }
+
+  // ── R: Index + middle up but middle is CROSSED over index
+  {const g=G('R');
+    c(g,I,NC,1.0);c(g,M,NC,1.0);
+    c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,FC,0.85);
+    d(g,I,VU,1.0);
+    d(g,M,DUL,0.9);  // middle leans left = crossing over index
+  }
+
+  // ── S: Fist with thumb crossing over all four fingers
+  {const g=G('S');
+    c(g,I,FC,1.0);c(g,M,FC,1.0);c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,NC,1.0);
+    d(g,T,HR,1.0);
+  }
+
+  // ── T: Thumb pokes up between index and middle in a fist
+  {const g=G('T');
+    c(g,I,FC,1.0);c(g,M,FC,1.0);c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,NC,1.0);
+    d(g,T,VU,1.0);
+  }
+
+  // ── U: Index + middle together up (no spread), rest curled
+  {const g=G('U');
+    c(g,I,NC,1.0);c(g,M,NC,1.0);
+    c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,FC,0.9);
+    d(g,I,VU,1.0);d(g,M,VU,1.0);
+  }
+
+  // ── V: Index + middle spread apart in V shape
+  {const g=G('V');
+    c(g,I,NC,1.0);c(g,M,NC,1.0);
+    c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,FC,0.85);
+    d(g,I,DUL,1.0);d(g,M,DUR,1.0);
+  }
+
+  // ── W: Index + middle + ring all up and spread
+  {const g=G('W');
+    c(g,I,NC,1.0);c(g,M,NC,1.0);c(g,R,NC,1.0);
+    c(g,P,FC,1.0);
+    c(g,T,FC,0.85);
+    d(g,I,VU,1.0);d(g,M,VU,1.0);d(g,R,VU,1.0);
+  }
+
+  // ── X: Index hooked (half curl), all others fully curled
+  {const g=G('X');
+    c(g,I,HC,1.0);
+    c(g,M,FC,1.0);c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,FC,0.85);
+  }
+
+  // ── Y: Thumb + pinky extended out (shaka), middle three curled
+  {const g=G('Y');
+    c(g,T,NC,1.0);c(g,P,NC,1.0);
+    c(g,I,FC,1.0);c(g,M,FC,1.0);c(g,R,FC,1.0);
+    d(g,T,DUL,0.9);d(g,P,DUR,0.9);
+  }
+
+  // ── Z: Index extended, pointing horizontally (drawing Z — static)
+  {const g=G('Z');
+    c(g,I,NC,1.0);
+    c(g,M,FC,1.0);c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,FC,0.85);
+    d(g,I,HL,1.0);
+  }
+
+  // ── SPACE: Completely open palm, all fingers up, thumb out
+  {const g=G('SPACE');
+    c(g,I,NC,1.0);c(g,M,NC,1.0);c(g,R,NC,1.0);c(g,P,NC,1.0);
+    c(g,T,NC,1.0);
+    d(g,I,VU,1.0);d(g,M,VU,1.0);d(g,R,VU,1.0);d(g,P,VU,1.0);
+  }
+
+  // ── DELETE: Thumb pointing straight down
+  {const g=G('DELETE');
+    c(g,I,FC,1.0);c(g,M,FC,1.0);c(g,R,FC,1.0);c(g,P,FC,1.0);
+    c(g,T,NC,1.0);
+    d(g,T,VD,1.0);
+  }
+
+  return gestures;
+}
+
+// ─── ASL Reference data (for guide panel) ────────────────────
+const ASL_REF = {
+  A:{desc:'Fist, thumb on side',     confusable:'E M S T'},
+  B:{desc:'4 fingers up, thumb in',  confusable:''},
+  C:{desc:'Curved C shape',          confusable:'O'},
+  D:{desc:'Index up, circle w/thumb',confusable:'G Z'},
+  E:{desc:'4 fingers hooked down',   confusable:'A M N'},
+  F:{desc:'Index+thumb circle, 3 up',confusable:''},
+  G:{desc:'Index+thumb horiz left',  confusable:'D Q'},
+  H:{desc:'2 fingers horiz left',    confusable:''},
+  I:{desc:'Pinky only up',           confusable:'J Y'},
+  J:{desc:'Pinky up + J motion',     confusable:'I'},
+  K:{desc:'Index up, middle+thumb',  confusable:'V P'},
+  L:{desc:'Index up, thumb out',     confusable:''},
+  M:{desc:'3 fingers over thumb',    confusable:'A E N S'},
+  N:{desc:'2 fingers over thumb',    confusable:'A E M T'},
+  O:{desc:'All fingers form circle', confusable:'C'},
+  P:{desc:'K rotated downward',      confusable:'Q K'},
+  Q:{desc:'G rotated downward',      confusable:'G P'},
+  R:{desc:'Index+middle crossed',    confusable:'U V'},
+  S:{desc:'Fist, thumb over fingers',confusable:'A E M N T'},
+  T:{desc:'Thumb between I+M fist',  confusable:'A N S'},
+  U:{desc:'2 fingers up together',   confusable:'V R H'},
+  V:{desc:'2 fingers spread (peace)',confusable:'K U R'},
+  W:{desc:'3 fingers up spread',     confusable:''},
+  X:{desc:'Index hooked',            confusable:'D'},
+  Y:{desc:'Thumb+pinky out (shaka)', confusable:'I'},
+  Z:{desc:'Index horizontal (draws Z)',confusable:'D G'},
+};
+
+// ─── DOM refs ─────────────────────────────────────────────────
+const video   = document.getElementById('video');
+const skelCnv = document.getElementById('skeletonCanvas');
+const skelCtx = skelCnv.getContext('2d');
+const bigLtr  = document.getElementById('bigLtr');
+const simBadge= document.getElementById('simBadge');
+const outTxt  = document.getElementById('outTxt');
+const confFill= document.getElementById('confFill');
+const confVal = document.getElementById('confVal');
+const sdot    = document.getElementById('sdot');
+const sTxt    = document.getElementById('sTxt');
+const chipsEl = document.getElementById('chips');
+const simGrps = document.getElementById('simGroups');
+const splash  = document.getElementById('splash');
+const arcProg = document.getElementById('arcProg');
+const toast   = document.getElementById('toast');
+const refPanel= document.getElementById('refPanel');
+const refGrid = document.getElementById('refGrid');
+
+const ARC_CIRCUM = 2 * Math.PI * 20; // r=20
+arcProg.style.strokeDasharray  = ARC_CIRCUM;
+arcProg.style.strokeDashoffset = ARC_CIRCUM;
+
+// ─── State ────────────────────────────────────────────────────
+let hpModel   = null;
+let GE        = null;
+let text      = '';
+let loopRunning = false;  // flag to pause the detection loop
+
+const SCORE_THRESH = 8.0;
+const HOLD_MS      = 850;
+const STABLE_MS    = 130;
+const COOLDOWN_MS  = 700;
+
+let candidate   = null;
+let candStart   = null;
+let holdStart   = null;
+let confirmed   = false;
+let lastConfirm = 0;
+let activeLetter= null; // currently showing letter
+
+// ─── Build alphabet chips ─────────────────────────────────────
+'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach(l => {
+  const el = document.createElement('div');
+  el.className = 'chip'; el.id = 'chip-' + l; el.textContent = l;
+  chipsEl.appendChild(el);
+});
+
+// ─── Build similar-groups UI ──────────────────────────────────
+SIMILAR_GROUPS.forEach((grp, gi) => {
+  const div = document.createElement('div');
+  div.className = 'sim-group'; div.id = 'simgrp-' + gi;
+  const lettersHTML = grp.letters
+    .map(l => `<div class="sim-letter" id="sml-${l}">${l}</div>`).join('');
+  div.innerHTML = `
+    <div class="sim-letters">${lettersHTML}</div>
+    <div class="sim-divider"></div>
+    <div class="sim-tip">${grp.tip}</div>
+  `;
+  simGrps.appendChild(div);
+});
+
+// ─── Build ASL reference guide ────────────────────────────────
+Object.entries(ASL_REF).forEach(([letter, info]) => {
+  const card = document.createElement('div');
+  card.className = 'ref-card' + (info.confusable ? ' confusable' : '');
+  card.innerHTML = `
+    <div class="ref-card-letter">${letter}</div>
+    <div class="ref-card-desc">${info.desc}</div>
+    ${info.confusable ? `<div class="ref-card-warn">≈ ${info.confusable}</div>` : ''}
+  `;
+  refGrid.appendChild(card);
+});
+
+// ─── Reference panel toggle ───────────────────────────────────
+document.getElementById('btnRef').addEventListener('click', () => refPanel.classList.add('open'));
+document.getElementById('btnRefClose').addEventListener('click', () => refPanel.classList.remove('open'));
+
+// ─── UI helpers ───────────────────────────────────────────────
+function render() {
+  outTxt.innerHTML = text.replace(/ /g, '&nbsp;') + '<span class="cursor"></span>';
+}
+
+function setArc(p) {
+  arcProg.style.strokeDashoffset = ARC_CIRCUM * (1 - Math.min(p, 1));
+}
+
+function setActive(letter) {
+  if (letter === activeLetter) return;
+  activeLetter = letter;
+
+  // Reset all chips
+  document.querySelectorAll('.chip').forEach(c => c.className = 'chip');
+  // Reset all sim-letter highlights
+  document.querySelectorAll('.sim-letter').forEach(e => e.classList.remove('highlight'));
+  // Reset all sim-group highlights
+  document.querySelectorAll('.sim-group').forEach(e => e.classList.remove('active'));
+  // Hide badge
+  simBadge.style.opacity = '0';
+
+  if (!letter || letter === 'SPACE' || letter === 'DELETE') return;
+
+  // Highlight chip
+  const chip = document.getElementById('chip-' + letter);
+  if (chip) chip.classList.add('active');
+
+  // If letter has similar signs — highlight them
+  const groups = LETTER_TO_GROUPS[letter] || [];
+  if (groups.length) {
+    groups.forEach(gi => {
+      const grpEl = document.getElementById('simgrp-' + gi);
+      if (grpEl) grpEl.classList.add('active');
+
+      SIMILAR_GROUPS[gi].letters.forEach(l => {
+        // Mark similar chips (not the active one)
+        if (l !== letter) {
+          const c = document.getElementById('chip-' + l);
+          if (c && !c.classList.contains('active')) c.classList.add('similar');
+        }
+        // Highlight sim-letter
+        const sml = document.getElementById('sml-' + l);
+        if (sml) {
+          sml.classList.add('highlight');
+          if (l === letter) sml.style.background = 'var(--green)';
+          else sml.style.background = '';
+        }
+      });
+    });
+
+    // Show badge with similar letters (excluding current)
+    const otherLetters = groups
+      .flatMap(gi => SIMILAR_GROUPS[gi].letters)
+      .filter((l, i, a) => l !== letter && a.indexOf(l) === i);
+
+    if (otherLetters.length) {
+      simBadge.textContent = `Similar to: ${otherLetters.join('  ')}`;
+      simBadge.style.opacity = '1';
+    }
+  }
+}
+
+let toastT;
+function showToast(msg) {
+  toast.textContent = msg; toast.classList.add('on');
+  clearTimeout(toastT);
+  toastT = setTimeout(() => toast.classList.remove('on'), 1100);
+}
+
+document.getElementById('btnClr').addEventListener('click', () => {
+  text = ''; render();
+  setActive(null);
+});
+
+// ─── Skeleton drawing — precise anatomical overlay ────────────
+
+// HandPose 21-landmark layout:
+// 0=wrist, 1-4=thumb(CMC,MCP,IP,TIP), 5-8=index(MCP,PIP,DIP,TIP),
+// 9-12=middle(MCP,PIP,DIP,TIP), 13-16=ring(MCP,PIP,DIP,TIP),
+// 17-20=pinky(MCP,PIP,DIP,TIP)
+
+const FINGERS = [
+  { name:'thumb',  joints:[0,1,2,3,4],     color:'#a78bfa', tipColor:'#c4b5fd' },
+  { name:'index',  joints:[0,5,6,7,8],     color:'#5ecfb1', tipColor:'#a7f3d0' },
+  { name:'middle', joints:[0,9,10,11,12],  color:'#60a5fa', tipColor:'#bfdbfe' },
+  { name:'ring',   joints:[0,13,14,15,16], color:'#f472b6', tipColor:'#fbcfe8' },
+  { name:'pinky',  joints:[0,17,18,19,20], color:'#fb923c', tipColor:'#fed7aa' },
+];
+
+// Palm arch — knuckle base connections
+const PALM_ARC = [0,5,9,13,17,0];
+
+// Smoothed landmark positions (exponential moving average)
+let smoothLM = null;
+const SMOOTH_ALPHA = 0.35; // lower = smoother tracking, less jitter
+
+function lerpLM(prev, curr, alpha) {
+  return curr.map((pt, i) => [
+    prev[i][0] + (pt[0] - prev[i][0]) * alpha,
+    prev[i][1] + (pt[1] - prev[i][1]) * alpha,
+    prev[i][2] + (pt[2] - prev[i][2]) * alpha,
+  ]);
+}
+
+// Catmull-Rom spline through a series of points
+function drawSpline(ctx, pts, closed = false) {
+  if (pts.length < 2) return;
+  ctx.beginPath();
+  ctx.moveTo(pts[0][0], pts[0][1]);
+
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(i - 1, 0)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(i + 2, pts.length - 1)];
+
+    // Catmull-Rom to Bezier conversion
+    const cp1x = p1[0] + (p2[0] - p0[0]) / 6;
+    const cp1y = p1[1] + (p2[1] - p0[1]) / 6;
+    const cp2x = p2[0] - (p3[0] - p1[0]) / 6;
+    const cp2y = p2[1] - (p3[1] - p1[1]) / 6;
+
+    ctx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2[0], p2[1]);
+  }
+  if (closed) ctx.closePath();
+  ctx.stroke();
+}
+
+// Map Z depth (-ve = closer to camera) to an alpha/brightness multiplier
+function depthAlpha(z) {
+  // z range roughly -200 to +200; closer = brighter
+  return Math.max(0.4, Math.min(1.0, 0.72 + (-z) * 0.0012));
+}
+
+// Joint radii by type — pass the cover scale for DPI-aware sizing
+function jointRadius(idx, coverScale) {
+  const s = coverScale / (640 / video.videoWidth || 1); // normalise to reference
+  if (idx === 0) return Math.max(4, 6 * s);
+  if ([4,8,12,16,20].includes(idx)) return Math.max(3, 4.5 * s);
+  if ([5,9,13,17].includes(idx)) return Math.max(2.5, 3.8 * s);
+  return Math.max(2, 2.8 * s);
+}
+
+// Only resize canvas when display size actually changes (avoids frame flicker)
+let _lastCW = 0, _lastCH = 0;
+function syncCanvasSize() {
+  const dw = skelCnv.offsetWidth, dh = skelCnv.offsetHeight;
+  if (dw !== _lastCW || dh !== _lastCH) {
+    skelCnv.width = dw; skelCnv.height = dh;
+    _lastCW = dw; _lastCH = dh;
+  }
+}
+
+function drawSkeleton(preds) {
+  syncCanvasSize();
+  skelCtx.clearRect(0, 0, skelCnv.width, skelCnv.height);
+  if (!preds.length) { smoothLM = null; return; }
+
+  // ── Smooth landmarks ──────────────────────────────────────
+  const raw = preds[0].landmarks; // array of [x,y,z]
+  if (!smoothLM || smoothLM.length !== raw.length) {
+    smoothLM = raw.map(p => [...p]);
+  } else {
+    smoothLM = lerpLM(smoothLM, raw, SMOOTH_ALPHA);
+  }
+  const lm = smoothLM;
+
+  // ── Compute coordinate mapping accounting for object-fit:cover ──
+  // The video element uses object-fit:cover, so the rendered frame may be
+  // cropped. We need to know the actual rendered rect of the video content.
+  const vw = video.videoWidth,  vh = video.videoHeight;
+  const cw = skelCnv.width,     ch = skelCnv.height;
+
+  // Scale that fills the canvas (cover behaviour)
+  const scale = Math.max(cw / vw, ch / vh);
+  const renderedW = vw * scale;
+  const renderedH = vh * scale;
+
+  // Offset: how much the video is shifted (centred, then cropped)
+  const offX = (cw - renderedW) / 2;
+  const offY = (ch - renderedH) / 2;
+
+  // Helper: landmark index → canvas pixel
+  const cx = i => lm[i][0] * scale + offX;
+  const cy = i => lm[i][1] * scale + offY;
+  const cz = i => lm[i][2];
+
+  skelCtx.lineCap  = 'round';
+  skelCtx.lineJoin = 'round';
+
+  // ── 1. Palm fill (subtle) ────────────────────────────────
+  const palmPts = [5, 9, 13, 17, 0].map(i => [cx(i), cy(i)]);
+  skelCtx.beginPath();
+  skelCtx.moveTo(palmPts[0][0], palmPts[0][1]);
+  for (let i = 1; i < palmPts.length; i++) {
+    skelCtx.lineTo(palmPts[i][0], palmPts[i][1]);
+  }
+  skelCtx.closePath();
+  skelCtx.fillStyle = 'rgba(94,207,177,0.045)';
+  skelCtx.fill();
+
+  // ── 2. Palm arch (knuckle connector) ────────────────────
+  const archPts = PALM_ARC.map(i => [cx(i), cy(i)]);
+  skelCtx.strokeStyle = 'rgba(244,248,249,0.18)';
+  skelCtx.lineWidth   = 1.5;
+  drawSpline(skelCtx, archPts, false);
+
+  // ── 3. Finger bones with Catmull-Rom curves + depth ─────
+  FINGERS.forEach(({ joints, color, tipColor }) => {
+    // Build canvas points for this finger
+    // Skip joint[0] (wrist) for fingers 1-4 to avoid long palm bones
+    // Use the actual anatomical chain: MCP->PIP->DIP->TIP
+    const chain = joints.slice(joints[0] === 0 ? 1 : 0);
+    const pts = chain.map(i => [cx(i), cy(i)]);
+
+    // Wrist-to-MCP connector (straight, thicker, dimmer)
+    if (joints[0] === 0) {
+      const mcpIdx = joints[1];
+      const da = depthAlpha((cz(0) + cz(mcpIdx)) / 2);
+      skelCtx.beginPath();
+      skelCtx.moveTo(cx(0), cy(0));
+      skelCtx.lineTo(cx(mcpIdx), cy(mcpIdx));
+      skelCtx.strokeStyle = `rgba(244,248,249,${(0.22 * da).toFixed(2)})`;
+      skelCtx.lineWidth   = 2.2;
+      skelCtx.stroke();
+    }
+
+    // Draw curved finger segments with per-segment depth shading
+    for (let s = 0; s < pts.length - 1; s++) {
+      const idxA = chain[s];
+      const idxB = chain[s + 1];
+      const da   = depthAlpha((cz(idxA) + cz(idxB)) / 2);
+
+      // Taper line width: thicker at base, thinner at tip
+      const t = s / (pts.length - 2); // 0 at base, 1 at tip
+      const lw = (3.2 - t * 1.6);
+
+      // Catmull-Rom segment
+      const p0 = pts[Math.max(s - 1, 0)];
+      const p1 = pts[s];
+      const p2 = pts[s + 1];
+      const p3 = pts[Math.min(s + 2, pts.length - 1)];
+
+      const cp1x = p1[0] + (p2[0] - p0[0]) / 6;
+      const cp1y = p1[1] + (p2[1] - p0[1]) / 6;
+      const cp2x = p2[0] - (p3[0] - p1[0]) / 6;
+      const cp2y = p2[1] - (p3[1] - p1[1]) / 6;
+
+      // Glow pass (wider, more transparent)
+      skelCtx.beginPath();
+      skelCtx.moveTo(p1[0], p1[1]);
+      skelCtx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2[0], p2[1]);
+      skelCtx.strokeStyle = color.replace(')', `,${(0.12 * da).toFixed(2)})`).replace('rgb', 'rgba').replace('##', '#');
+      // Just use a hex → rgba helper inline:
+      skelCtx.strokeStyle = hexAlpha(color, 0.18 * da);
+      skelCtx.lineWidth   = lw * 3.5;
+      skelCtx.stroke();
+
+      // Core line
+      skelCtx.beginPath();
+      skelCtx.moveTo(p1[0], p1[1]);
+      skelCtx.bezierCurveTo(cp1x, cp1y, cp2x, cp2y, p2[0], p2[1]);
+      skelCtx.strokeStyle = hexAlpha(color, 0.82 * da);
+      skelCtx.lineWidth   = lw;
+      skelCtx.stroke();
+    }
+
+    // ── 4. Joints ──────────────────────────────────────────
+    chain.forEach((landmarkIdx, s) => {
+      const da = depthAlpha(cz(landmarkIdx));
+      const isTip = s === chain.length - 1;
+      const isMCP = s === 0;
+      const r = jointRadius(landmarkIdx, scale);
+
+      // Outer glow ring for tips
+      if (isTip) {
+        skelCtx.beginPath();
+        skelCtx.arc(cx(landmarkIdx), cy(landmarkIdx), r + 4, 0, Math.PI * 2);
+        skelCtx.fillStyle = hexAlpha(tipColor, 0.18 * da);
+        skelCtx.fill();
+      }
+
+      // Filled joint circle
+      skelCtx.beginPath();
+      skelCtx.arc(cx(landmarkIdx), cy(landmarkIdx), r, 0, Math.PI * 2);
+      if (isTip) {
+        skelCtx.fillStyle = hexAlpha(tipColor, 0.95 * da);
+      } else if (isMCP) {
+        skelCtx.fillStyle = hexAlpha(color, 0.85 * da);
+      } else {
+        skelCtx.fillStyle = hexAlpha(color, 0.6 * da);
+      }
+      skelCtx.fill();
+
+      // White dot centre for MCP and tips
+      if (isTip || isMCP) {
+        skelCtx.beginPath();
+        skelCtx.arc(cx(landmarkIdx), cy(landmarkIdx), r * 0.38, 0, Math.PI * 2);
+        skelCtx.fillStyle = `rgba(255,255,255,${(0.7 * da).toFixed(2)})`;
+        skelCtx.fill();
+      }
+    });
+  });
+
+  // ── 5. Wrist joint (separate, prominent) ─────────────────
+  const wDa = depthAlpha(cz(0));
+  // Glow
+  skelCtx.beginPath();
+  skelCtx.arc(cx(0), cy(0), 12, 0, Math.PI * 2);
+  skelCtx.fillStyle = `rgba(244,248,249,${(0.07 * wDa).toFixed(2)})`;
+  skelCtx.fill();
+  // Circle
+  skelCtx.beginPath();
+  skelCtx.arc(cx(0), cy(0), 6, 0, Math.PI * 2);
+  skelCtx.fillStyle = `rgba(244,248,249,${(0.9 * wDa).toFixed(2)})`;
+  skelCtx.fill();
+  // Centre dot
+  skelCtx.beginPath();
+  skelCtx.arc(cx(0), cy(0), 2.2, 0, Math.PI * 2);
+  skelCtx.fillStyle = '#1F3A3F';
+  skelCtx.fill();
+}
+
+// ── hex colour + alpha helper ──────────────────────────────────
+function hexAlpha(hex, a) {
+  const r = parseInt(hex.slice(1,3),16);
+  const g = parseInt(hex.slice(3,5),16);
+  const b = parseInt(hex.slice(5,7),16);
+  return `rgba(${r},${g},${b},${a.toFixed(3)})`;
+}
+
+// ─── Main detection loop ──────────────────────────────────────
+async function loop() {
+  if (!loopRunning) return;
+  if (!hpModel || video.readyState < 2) { requestAnimationFrame(loop); return; }
+
+  let preds = [];
+  try { preds = await hpModel.estimateHands(video, false); } catch(_) {}
+
+  drawSkeleton(preds);
+
+  if (!preds.length) {
+    sdot.className = 'sdot';
+    sTxt.textContent = 'No hand';
+    bigLtr.style.opacity = '0';
+    confFill.style.width = '0%'; confVal.textContent = '—';
+    setArc(0); setActive(null);
+    candidate = null; candStart = null; holdStart = null; confirmed = false;
+    requestAnimationFrame(loop); return;
+  }
+
+  sdot.className = 'sdot on';
+  sTxt.textContent = 'Hand detected';
+
+  const est = GE.estimate(preds[0].landmarks, SCORE_THRESH);
+
+  if (!est.gestures.length) {
+    bigLtr.style.opacity = '0.08';
+    confFill.style.width = '0%'; confVal.textContent = '—';
+    setArc(0);
+    candidate = null; candStart = null; holdStart = null; confirmed = false;
+    requestAnimationFrame(loop); return;
+  }
+
+  const top   = est.gestures[0];
+  const ltr   = top.name;
+  const score = Math.round(top.score * 100);
+
+  // Show top match immediately in the UI
+  const isSpace  = ltr === 'SPACE';
+  const isDel    = ltr === 'DELETE';
+  bigLtr.textContent   = isSpace ? '␣' : isDel ? '⌫' : ltr;
+  bigLtr.style.opacity = '1';
+  confFill.style.width = score + '%';
+  confVal.textContent  = score + '%';
+  setActive(isSpace || isDel ? null : ltr);
+
+  const now = Date.now();
+
+  // Debounce — new gesture must persist STABLE_MS before becoming candidate
+  if (ltr !== candidate) {
+    candidate  = ltr;
+    candStart  = now;
+    holdStart  = null;
+    confirmed  = false;
+    setArc(0);
+    requestAnimationFrame(loop); return;
+  }
+
+  if (now - candStart < STABLE_MS) { requestAnimationFrame(loop); return; }
+
+  // Candidate is stable — begin hold timer
+  if (!holdStart) holdStart = now;
+  const elapsed = now - holdStart;
+  setArc(elapsed / HOLD_MS);
+
+  if (elapsed >= HOLD_MS && !confirmed && (now - lastConfirm) > COOLDOWN_MS) {
+    confirmed   = true;
+    lastConfirm = now;
+
+    if (isSpace) {
+      text += ' '; showToast('Space');
+    } else if (isDel) {
+      if (text.length) { text = text.slice(0, -1); showToast('Deleted'); }
+    } else {
+      text += ltr; showToast(`"${ltr}"`);
+    }
+    render();
+
+    setTimeout(() => {
+      candidate = null; candStart = null; holdStart = null;
+      confirmed = false; setArc(0);
+    }, COOLDOWN_MS);
+  }
+
+  requestAnimationFrame(loop);
+}
+
+// ─── Start ────────────────────────────────────────────────────
+async function start() {
+  const btn  = document.getElementById('btnStart');
+  const load = document.getElementById('splLoad');
+  const err  = document.getElementById('splErr');
+  btn.style.display  = 'none';
+  load.style.display = 'block';
+  load.textContent   = 'Requesting camera…';
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'user', width: { ideal: 640 }, height: { ideal: 480 } }
+    });
+    video.srcObject = stream;
+    await new Promise(r => { video.onloadedmetadata = r; });
+    video.style.opacity = '1';
+
+    load.textContent = 'Loading MediaPipe HandPose model…';
+    hpModel = await handpose.load({
+      maxContinuousChecks: 1,
+      detectionConfidence: 0.8,
+      iouThreshold: 0.3,
+      scoreThreshold: 0.75,
+    });
+
+    GE = new GestureEstimator(buildGestures());
+
+    splash.style.opacity = '0';
+    setTimeout(() => splash.style.display = 'none', 400);
+    sdot.className   = 'sdot rdy';
+    sTxt.textContent = 'Ready — show a sign';
+    document.getElementById('btnStop').classList.add('visible');
+    loopRunning = true;
+    render(); loop();
+
+  } catch(e) {
+    load.style.display = 'none';
+    err.style.display  = 'block';
+    err.textContent    = e.name === 'NotAllowedError'
+      ? '⚠️ Camera access denied. Please allow and reload.'
+      : '⚠️ ' + e.message;
+    btn.style.display  = 'block';
+    btn.textContent    = 'Retry';
+    console.error(e);
+  }
+}
+
+// ─── Stop Camera ─────────────────────────────────────────────
+document.getElementById('btnStop').addEventListener('click', () => {
+  loopRunning = false;
+
+  // Stop all camera tracks
+  if (video.srcObject) {
+    video.srcObject.getTracks().forEach(t => t.stop());
+    video.srcObject = null;
+  }
+
+  // Clear skeleton canvas
+  skelCtx.clearRect(0, 0, skelCnv.width, skelCnv.height);
+
+  // Reset UI
+  video.style.opacity = '0';
+  sdot.className   = 'sdot';
+  sTxt.textContent = 'Camera stopped';
+  bigLtr.style.opacity = '0';
+  confFill.style.width = '0%';
+  confVal.textContent  = '—';
+  setArc(0);
+  setActive(null);
+  document.getElementById('btnStop').classList.remove('visible');
+
+  // Reset state so user can restart
+  hpModel = null;
+  GE      = null;
+  candidate = null; candStart = null; holdStart = null; confirmed = false;
+
+  // Re-show splash so user can restart
+  splash.style.display  = 'flex';
+  splash.style.opacity  = '1';
+  const btn  = document.getElementById('btnStart');
+  const load = document.getElementById('splLoad');
+  const err  = document.getElementById('splErr');
+  btn.style.display  = 'block';
+  btn.textContent    = 'Restart Camera';
+  load.style.display = 'none';
+  err.style.display  = 'none';
+});
+
+document.getElementById('btnStart').addEventListener('click', start);
+render();
+</script>
+</body>
+</html>
